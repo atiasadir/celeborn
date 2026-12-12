@@ -446,7 +446,25 @@ tests:
           type: accountKey
     asserts:
       - failedTemplate:
-          errorMessage: 'adls.auth.type "accountKey" must be managedIdentity or credentialProvider'
+          errorMessage: 'adls.auth.type "accountKey" must be managedIdentity, workloadIdentity or credentialProvider'
+
+  - it: Should not guess a workload identity provider from the image when none is specified
+    values:
+      - ../examples/adls-workload-identity.yaml
+    set:
+      adls.auth.workloadIdentity.provider: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: adls.auth.workloadIdentity.provider must be celeborn or hadoop; select the provider present in the image
+
+  - it: Should reject an unsupported workload identity provider
+    values:
+      - ../examples/adls-workload-identity.yaml
+    set:
+      adls.auth.workloadIdentity.provider: auto
+    asserts:
+      - failedTemplate:
+          errorMessage: adls.auth.workloadIdentity.provider must be celeborn or hadoop; select the provider present in the image
 
   - it: Should fail when the credential provider path is missing
     set:

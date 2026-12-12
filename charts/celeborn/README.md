@@ -590,7 +590,7 @@ render rather than silently replacing it. Switching an existing cluster from HDF
 referencing old HDFS locations, matching client configuration (see below), and removing or
 updating the existing `celeborn.storage.hdfs.dir` in `celeborn` before enabling `adls`.
 
-Two authentication types are supported, and neither puts a secret in the ConfigMap:
+Three authentication types are supported. None puts a secret in the ConfigMap:
 
 - `managedIdentity` uses hadoop-azure's `MsiTokenProvider`, which gets tokens from the instance
   metadata endpoint, so the identity must be assigned to the nodes the pods run on. On the
@@ -598,8 +598,9 @@ Two authentication types are supported, and neither puts a secret in the ConfigM
   `adls.auth.managedIdentity.clientId` (even when using a system-assigned identity, where
   `clientId` is that identity's client/application ID), rendered as account-scoped
   `fs.azure.account.oauth2.msi.tenant.<host>` and `fs.azure.account.oauth2.client.id.<host>`.
-  Kubernetes workload identity needs hadoop-azure's `WorkloadIdentityTokenProvider`, which is not
-  in the Hadoop version Celeborn ships.
+- `workloadIdentity` uses a projected Kubernetes service account token instead of the node's
+  identity. Select a provider present in the server image and configure the pods and service
+  account as described in [Workload Identity on AKS](#workload-identity-on-aks).
 - `credentialProvider` sets `fs.azure.account.auth.type.<host>=SharedKey` and ensures
   `adls.auth.credentialProvider.path` is present in `hadoop.security.credential.provider.path`
   (preserving any preexisting ordered comma-separated provider chain and appending only missing
@@ -624,6 +625,60 @@ pod template or a Kubernetes Secret volume). See the ADLS Gen2 example under
 properties. Each append to ADLS is a network round trip, so raise
 `celeborn.worker.flusher.hdfs.threads` and `celeborn.worker.flusher.hdfs.buffer.size` in
 `celeborn` well above their defaults; see the [main README](../../README.md) for details.
+
+### Workload Identity on AKS
+
+[Example values](examples/adls-workload-identity.yaml) configure a named ServiceAccount, both
+pod templates and ABFS together. To inspect them without installing the chart:
+
+```shell
+helm template review charts/celeborn -n analytics -f charts/celeborn/examples/adls-workload-identity.yaml
+```
+
+Replace the example image, storage URI and client ID. `managedIdentity` (node/IMDS) and
+`credentialProvider` need a matching `hadoop-azure` connector but no workload identity provider.
+For `workloadIdentity`, set `adls.auth.workloadIdentity.provider` explicitly; the chart does not
+infer the Hadoop version or classes from an image tag. The default `0.7.0` image is not suitable
+for any of these modes.
+
+| Server image contents | Provider value | ABFS authentication |
+|---|---|---|
+| Hadoop 3.3.6 server built with `-Pazure` **and** the [Celeborn provider](https://github.com/apache/celeborn/pull/4036) | `celeborn` | `Custom`, `org.apache.celeborn.common.azure.AzureWorkloadIdentityTokenProvider` |
+| Hadoop 3.4.1+ with the matching `hadoop-azure` native provider | `hadoop` | `OAuth`, `org.apache.hadoop.fs.azurebfs.oauth2.WorkloadIdentityTokenProvider` |
+
+The Celeborn provider reads the webhook environment directly. Native ABFS reads Hadoop
+properties: under `fs.azure.account.oauth2`, the chart sets `client.id`, `msi.tenant`,
+`token.file` and `msi.authority`, each suffixed with the **full** hostname from `adls.dir`.
+Their values reference `${env.AZURE_CLIENT_ID}`, `${env.AZURE_TENANT_ID}`,
+`${env.AZURE_FEDERATED_TOKEN_FILE}` and `${env.AZURE_AUTHORITY_HOST}` respectively; Hadoop
+expands these inside the pod. For that host the chosen auth type and provider class take
+precedence over `celeborn` values. Explicit account-scoped `celeborn.hadoop.*` values for the
+four native provider inputs are preserved.
+
+Enable the AKS OIDC issuer and Workload Identity webhook. Federate the identity with the
+cluster's issuer, audience `api://AzureADTokenExchange`, and the **exact** subject
+`system:serviceaccount:<namespace>:<service-account>` (`system:serviceaccount:analytics:celeborn-shuffle`
+in the example). Grant only the shuffle storage access the identity needs, such as
+`Storage Blob Data Contributor` scoped to a dedicated shuffle container. The chart creates no Azure identity,
+federation or role assignment.
+
+The example puts `azure.workload.identity/client-id` on the ServiceAccount and
+`azure.workload.identity/use: "true"` on both the master and worker **pod templates**. The auth
+mode configures ABFS, not pod metadata: keep the effective label set to the string `"true"` on
+both roles when merging values (role pod labels override `commonLabels`). The webhook uses a
+label, not a pod annotation; the chart does not add it to selectors. To reuse an existing
+ServiceAccount, annotate it outside Helm and set `serviceAccount.create: false` and
+`serviceAccount.name` to its name. The chart uses that account without modifying it.
+
+Spark drivers and executors that access shuffle storage directly must also run as labeled pods
+with an annotated **job** ServiceAccount and a federated subject for its namespace and name.
+They do not inherit the server's pod labels, identity or classpath. Point
+`spark.celeborn.storage.hdfs.dir` at the same `adls.dir`, include `HDFS` in
+`spark.celeborn.storage.availableTypes`, and configure `spark.celeborn.hadoop.fs.azure.*` for
+the **job's** Hadoop runtime. Put a matching `hadoop-azure` and its dependencies on the driver
+and executor classpaths: `Custom` also needs the Celeborn provider there; `OAuth` needs the
+native provider and the Hadoop properties above. The client and server need not use the same
+provider or identity, but each needs access to the shuffle files it uses.
 
 ## Documentation
 

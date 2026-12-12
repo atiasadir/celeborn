@@ -168,7 +168,7 @@ unless it is already there. celeborn.storage.activeTypes is the deprecated name 
 {{/*
 Add the ADLS Gen2 settings to the Celeborn configuration dict "conf" when "adls.enabled" is true.
 ADLS Gen2 goes through the Hadoop ABFS connector, so it is the HDFS storage type with an abfss:// dir.
-Authentication is a managed identity or an account key kept in a Hadoop credential provider, never
+Authentication uses an identity or an account key kept in a Hadoop credential provider, never
 an account key in the configuration.
 */}}
 {{- define "celeborn.adls.conf" -}}
@@ -201,6 +201,25 @@ an account key in the configuration.
 {{- $_ := set $conf (printf "celeborn.hadoop.fs.azure.account.oauth.provider.type.%s" $host) "org.apache.hadoop.fs.azurebfs.oauth2.MsiTokenProvider" }}
 {{- $_ := set $conf (printf "celeborn.hadoop.fs.azure.account.oauth2.msi.tenant.%s" $host) $tenantId }}
 {{- $_ := set $conf (printf "celeborn.hadoop.fs.azure.account.oauth2.client.id.%s" $host) $clientId }}
+{{- else if eq $authType "workloadIdentity" }}
+{{- $provider := ($auth.workloadIdentity | default dict).provider | default "" }}
+{{- if eq $provider "celeborn" }}
+{{- $_ := set $conf (printf "celeborn.hadoop.fs.azure.account.auth.type.%s" $host) "Custom" }}
+{{- $_ := set $conf (printf "celeborn.hadoop.fs.azure.account.oauth.provider.type.%s" $host) "org.apache.celeborn.common.azure.AzureWorkloadIdentityTokenProvider" }}
+{{- else if eq $provider "hadoop" }}
+{{- $_ := set $conf (printf "celeborn.hadoop.fs.azure.account.auth.type.%s" $host) "OAuth" }}
+{{- $_ := set $conf (printf "celeborn.hadoop.fs.azure.account.oauth.provider.type.%s" $host) "org.apache.hadoop.fs.azurebfs.oauth2.WorkloadIdentityTokenProvider" }}
+{{- /* Native ABFS reads Hadoop properties, not the webhook environment directly. */}}
+{{- range $suffix, $env := dict "client.id" "AZURE_CLIENT_ID" "msi.tenant" "AZURE_TENANT_ID"
+    "token.file" "AZURE_FEDERATED_TOKEN_FILE" "msi.authority" "AZURE_AUTHORITY_HOST" }}
+{{- $key := printf "celeborn.hadoop.fs.azure.account.oauth2.%s.%s" $suffix $host }}
+{{- if not (hasKey $conf $key) }}
+{{- $_ := set $conf $key (printf "${env.%s}" $env) }}
+{{- end }}
+{{- end }}
+{{- else }}
+{{- fail "adls.auth.workloadIdentity.provider must be celeborn or hadoop; select the provider present in the image" }}
+{{- end }}
 {{- else if eq $authType "credentialProvider" }}
 {{- $rawPath := ($auth.credentialProvider | default dict).path | default "" | toString }}
 {{- $adlsProviders := list }}
@@ -229,7 +248,7 @@ an account key in the configuration.
 {{- $_ := set $conf (printf "celeborn.hadoop.fs.azure.account.auth.type.%s" $host) "SharedKey" }}
 {{- $_ := set $conf "celeborn.hadoop.hadoop.security.credential.provider.path" (join "," $providers) }}
 {{- else }}
-{{- fail (printf "adls.auth.type %q must be managedIdentity or credentialProvider" $authType) }}
+{{- fail (printf "adls.auth.type %q must be managedIdentity, workloadIdentity or credentialProvider" $authType) }}
 {{- end }}
 {{- $_ := include "celeborn.storage.addAvailableType" (dict "conf" $conf "type" "HDFS") }}
 {{- $_ := set $conf "celeborn.storage.hdfs.dir" $dir }}

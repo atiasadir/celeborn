@@ -635,13 +635,17 @@ adls:
   # The storage account must have hierarchical namespace enabled.
   dir: ""
   auth:
-    # -- How masters and workers authenticate to the storage account: `managedIdentity` or `credentialProvider`.
+    # -- How masters and workers authenticate to the storage account: `managedIdentity`, `workloadIdentity` or `credentialProvider`.
     type: managedIdentity
     managedIdentity:
       # -- Tenant ID (directory ID) for `MsiTokenProvider`, required by Hadoop 3.3.6 when `adls.auth.type` is `managedIdentity`.
       tenantId: ""
       # -- Client ID (application ID) of the managed identity (user-assigned or system-assigned), required by Hadoop 3.3.6 when `adls.auth.type` is `managedIdentity`.
       clientId: ""
+    workloadIdentity:
+      # -- Required for workloadIdentity: `celeborn` for the custom provider on Hadoop 3.3.6, or
+      # `hadoop` for the native provider on 3.4.1+. See examples/adls-workload-identity.yaml for pod labels and ServiceAccount.
+      provider: ""
     credentialProvider:
       # -- Hadoop credential provider path that holds `fs.azure.account.key.<account>.dfs.core.windows.net`,
       # e.g. `jceks://file/etc/celeborn/abfs/abfs.jceks`. Selects `SharedKey` auth for the storage account
